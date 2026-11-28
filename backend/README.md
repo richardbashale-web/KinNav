@@ -10,7 +10,7 @@ NestJS/TypeScript, Go, FastAPI/Python, Nginx, Redis, PostgreSQL et MongoDB.
 `gateway/` configure les routes; `services/` contient auth, profil, routage et trafic; `shared/` réserve les contrats communs.
 
 ## Installation et lancement
-Depuis la racine : `docker compose up --build`. Pour développer chaque service, suivre le README de son dossier.
+Depuis la racine : `docker compose up --build`. La passerelle Nginx répartit les requêtes sur deux instances de chaque API. MongoDB sert de stockage partagé pour l’authentification, les profils, les favoris et les signalements. Pour développer chaque service, suivre le README de son dossier.
 
 ## Tests
 `make test`.

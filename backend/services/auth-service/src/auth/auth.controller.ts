@@ -1,4 +1,4 @@
-import { Body, Controller, Post } from '@nestjs/common';
+import { Body, Controller, Get, Post } from '@nestjs/common';
 import { IsEmail, IsOptional, IsString, MinLength } from 'class-validator';
 import { AuthService } from './auth.service';
 
@@ -34,6 +34,11 @@ class LoginDto {
 @Controller()
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
+
+  @Get('health')
+  health() {
+    return { status: 'ok' };
+  }
 
   @Post('anonymous')
   anonymous(@Body() body: AnonymousDto) {

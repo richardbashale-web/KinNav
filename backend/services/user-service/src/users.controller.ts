@@ -66,8 +66,16 @@ export class UsersController {
   }
 
   @Delete('favorites/:id')
-  removeFavorite(@Req() request: AuthenticatedRequest, @Param('id') id: string) {
-    this.users.removeFavorite(request.userId, id);
+  async removeFavorite(@Req() request: AuthenticatedRequest, @Param('id') id: string) {
+    await this.users.removeFavorite(request.userId, id);
     return { status: 'deleted' };
+  }
+}
+
+@Controller()
+export class UsersHealthController {
+  @Get('health')
+  health() {
+    return { status: 'ok' };
   }
 }

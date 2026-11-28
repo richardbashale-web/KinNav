@@ -2,21 +2,13 @@ import { ConflictException, Injectable, UnauthorizedException } from '@nestjs/co
 import * as bcrypt from 'bcryptjs';
 import { randomUUID } from 'node:crypto';
 import * as jwt from 'jsonwebtoken';
-
-interface UserRecord {
-  id: string;
-  auth_type: 'anonymous' | 'email';
-  device_uuid?: string;
-  email?: string;
-  display_name?: string;
-  password_hash?: string;
-}
+import { AuthRepository, AuthUser } from './auth.repository';
 
 @Injectable()
 export class AuthService {
-  private readonly usersByEmail = new Map<string, UserRecord>();
-  private readonly usersByDevice = new Map<string, UserRecord>();
   private readonly secret = this.getSecret();
+
+  constructor(private readonly repository: AuthRepository) {}
 
   private getSecret(): string {
     const secret = process.env.JWT_SECRET;
@@ -27,56 +19,54 @@ export class AuthService {
     return 'local-development-secret-change-me';
   }
 
-  createAnonymous(deviceUuid: string) {
-    let user = this.usersByDevice.get(deviceUuid);
-    if (!user) {
-      user = { id: randomUUID(), auth_type: 'anonymous', device_uuid: deviceUuid };
-      this.usersByDevice.set(deviceUuid, user);
-    }
+  async createAnonymous(deviceUuid: string) {
+    const user = await this.repository.createAnonymous(deviceUuid);
     return this.issue(user);
   }
 
   async register(email: string, password: string, displayName?: string) {
     const normalizedEmail = email.trim().toLowerCase();
-    if (this.usersByEmail.has(normalizedEmail)) {
-      throw new ConflictException('Cette adresse e-mail est déjà utilisée.');
-    }
-    const user: UserRecord = {
+    const user: AuthUser = {
       id: randomUUID(),
       auth_type: 'email',
       email: normalizedEmail,
-      display_name: displayName,
       password_hash: await bcrypt.hash(password, 12),
+      ...(displayName === undefined ? {} : { display_name: displayName }),
     };
-    this.usersByEmail.set(normalizedEmail, user);
-    return this.issue(user);
+    try {
+      return this.issue(await this.repository.createEmail(user));
+    } catch (error) {
+      if (isDuplicateKeyError(error)) {
+        throw new ConflictException('Cette adresse e-mail est déjà utilisée.');
+      }
+      throw error;
+    }
   }
 
   async login(email: string, password: string) {
-    const user = this.usersByEmail.get(email.trim().toLowerCase());
+    const user = await this.repository.findByEmail(email.trim().toLowerCase());
     if (!user?.password_hash || !(await bcrypt.compare(password, user.password_hash))) {
       throw new UnauthorizedException('Adresse e-mail ou mot de passe invalide.');
     }
     return this.issue(user);
   }
 
-  refresh(token: string) {
+  async refresh(token: string) {
+    let claims: jwt.JwtPayload;
     try {
-      const claims = jwt.verify(token, this.secret) as jwt.JwtPayload;
-      if (claims['token_type'] !== 'refresh' || typeof claims['sub'] !== 'string') {
-        throw new UnauthorizedException('Jeton de renouvellement invalide.');
-      }
-      const user = [...this.usersByEmail.values(), ...this.usersByDevice.values()]
-        .find((candidate) => candidate.id === claims.sub);
-      if (!user) throw new UnauthorizedException('Compte introuvable.');
-      return this.issue(user);
-    } catch (error) {
-      if (error instanceof UnauthorizedException) throw error;
+      claims = jwt.verify(token, this.secret) as jwt.JwtPayload;
+    } catch {
       throw new UnauthorizedException('Jeton de renouvellement invalide.');
     }
+    if (claims['token_type'] !== 'refresh' || typeof claims.sub !== 'string') {
+      throw new UnauthorizedException('Jeton de renouvellement invalide.');
+    }
+    const user = await this.repository.findById(claims.sub);
+    if (!user) throw new UnauthorizedException('Compte introuvable.');
+    return this.issue(user);
   }
 
-  private issue(user: UserRecord) {
+  private issue(user: AuthUser) {
     const token = jwt.sign(
       { sub: user.id, auth_type: user.auth_type, token_type: 'access' },
       this.secret,
@@ -87,7 +77,18 @@ export class AuthService {
       this.secret,
       { expiresIn: '7d' },
     );
-    const { password_hash: _passwordHash, ...publicUser } = user;
+    const publicUser = {
+      id: user.id,
+      auth_type: user.auth_type,
+      ...(user.device_uuid ? { device_uuid: user.device_uuid } : {}),
+      ...(user.email ? { email: user.email } : {}),
+      ...(user.display_name === undefined ? {} : { display_name: user.display_name }),
+    };
     return { token, refresh_token, user_id: user.id, user: publicUser };
   }
+}
+
+function isDuplicateKeyError(error: unknown): error is { code: number } {
+  return typeof error === 'object' && error !== null && 'code' in error &&
+    error.code === 11000;
 }

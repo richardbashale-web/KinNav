@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
+import { UsersRepository } from './users.repository';
 
 export interface Favorite {
   id: string;
@@ -16,37 +16,27 @@ export interface UserProfilePatch {
 
 @Injectable()
 export class UsersService {
-  private readonly profiles = new Map<string, Record<string, unknown>>();
-  private readonly favorites = new Map<string, Favorite[]>();
-  private readonly histories = new Map<string, Record<string, unknown>[]>();
+  constructor(private readonly repository: UsersRepository) {}
 
-  getProfile(userId: string): Record<string, unknown> {
-    return this.profiles.get(userId) ?? { id: userId, auth_type: 'anonymous', tier: 'anonymous' };
+  getProfile(userId: string): Promise<Record<string, unknown>> {
+    return this.repository.getProfile(userId);
   }
 
-  updateProfile(userId: string, patch: UserProfilePatch): Record<string, unknown> {
-    const profile = { ...this.getProfile(userId), ...patch, id: userId };
-    this.profiles.set(userId, profile);
-    return profile;
+  updateProfile(userId: string, patch: UserProfilePatch): Promise<Record<string, unknown>> {
+    return this.repository.updateProfile(userId, patch);
   }
 
   history(userId: string, page: number, limit: number) {
-    const all = this.histories.get(userId) ?? [];
-    return { items: all.slice((page - 1) * limit, page * limit), page, limit, total: all.length };
+    return this.repository.history(userId, page, limit);
   }
 
-  addFavorite(userId: string, favorite: Omit<Favorite, 'id'>): Favorite {
-    const items = this.favorites.get(userId) ?? [];
-    const created = { ...favorite, id: randomUUID() };
-    items.push(created);
-    this.favorites.set(userId, items);
-    return created;
+  addFavorite(userId: string, favorite: Omit<Favorite, 'id'>): Promise<Favorite> {
+    return this.repository.addFavorite(userId, favorite);
   }
 
-  removeFavorite(userId: string, id: string): void {
-    const items = this.favorites.get(userId) ?? [];
-    const remaining = items.filter((item) => item.id !== id);
-    if (remaining.length === items.length) throw new NotFoundException('Favori introuvable.');
-    this.favorites.set(userId, remaining);
+  async removeFavorite(userId: string, id: string): Promise<void> {
+    if (!await this.repository.removeFavorite(userId, id)) {
+      throw new NotFoundException('Favori introuvable.');
+    }
   }
 }
