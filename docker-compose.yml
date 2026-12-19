@@ -6,11 +6,11 @@ x-auth-service: &auth-service
     NODE_ENV: ${NODE_ENV:-development}
     JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
     JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-1d}
-    MONGO_URI: ${MONGODB_URI:-mongodb://mongodb:27017/kinnav}
+    MONGO_URI: ${MONGODB_URI:-mongodb://mongodb:27017,mongodb-2:27017,mongodb-3:27017/kinnav?replicaSet=rs0}
     MONGO_DATABASE: ${MONGO_DATABASE:-kinnav}
   depends_on:
-    mongodb:
-      condition: service_healthy
+    mongo-rs-init:
+      condition: service_completed_successfully
   expose:
     - "3000"
   healthcheck:
@@ -26,11 +26,11 @@ x-user-service: &user-service
     PORT: 3002
     NODE_ENV: ${NODE_ENV:-development}
     JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
-    MONGO_URI: ${MONGODB_URI:-mongodb://mongodb:27017/kinnav}
+    MONGO_URI: ${MONGODB_URI:-mongodb://mongodb:27017,mongodb-2:27017,mongodb-3:27017/kinnav?replicaSet=rs0}
     MONGO_DATABASE: ${MONGO_DATABASE:-kinnav}
   depends_on:
-    mongodb:
-      condition: service_healthy
+    mongo-rs-init:
+      condition: service_completed_successfully
   expose:
     - "3002"
   healthcheck:
@@ -56,12 +56,12 @@ x-traffic-service: &traffic-service
   environment:
     PORT: 8000
     NODE_ENV: ${NODE_ENV:-development}
-    MONGO_URI: ${MONGODB_URI:-mongodb://mongodb:27017/kinnav}
+    MONGO_URI: ${MONGODB_URI:-mongodb://mongodb:27017,mongodb-2:27017,mongodb-3:27017/kinnav?replicaSet=rs0}
     MONGO_DATABASE: ${MONGO_DATABASE:-kinnav}
     MONGO_TRAFFIC_COLLECTION: ${MONGO_TRAFFIC_COLLECTION:-traffic_reports}
   depends_on:
-    mongodb:
-      condition: service_healthy
+    mongo-rs-init:
+      condition: service_completed_successfully
   expose:
     - "8000"
   healthcheck:
@@ -73,11 +73,12 @@ x-traffic-service: &traffic-service
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-kinnav}
       POSTGRES_USER: ${POSTGRES_USER:-kinnav}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-this-local-password}
-    ports: ["5432:5432"]
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    ports: ["127.0.0.1:5432:5432"]
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./database/postgres/migrations:/docker-entrypoint-initdb.d:ro
@@ -88,31 +89,84 @@ services:
       retries: 10
   mongodb:
     image: mongo:7
-    ports: ["27017:27017"]
+    restart: unless-stopped
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
     volumes: [mongodb_data:/data/db]
     healthcheck:
       test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
       interval: 5s
       timeout: 5s
       retries: 10
+  mongodb-2:
+    image: mongo:7
+    restart: unless-stopped
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+    volumes: [mongodb_2_data:/data/db]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+  mongodb-3:
+    image: mongo:7
+    restart: unless-stopped
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+    volumes: [mongodb_3_data:/data/db]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+  mongo-rs-init:
+    image: mongo:7
+    restart: "no"
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      mongodb-2:
+        condition: service_healthy
+      mongodb-3:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - >-
+        mongosh --host mongodb:27017 --quiet --eval
+        'try { rs.status() } catch (e) { rs.initiate({_id:"rs0",members:[{_id:0,host:"mongodb:27017"},{_id:1,host:"mongodb-2:27017"},{_id:2,host:"mongodb-3:27017"}]}) }'
+        && until mongosh --host mongodb:27017 --quiet --eval
+        'quit(rs.status().myState === 1 ? 0 : 1)'; do sleep 2; done
   redis:
     image: redis:7-alpine
-    ports: ["6379:6379"]
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "${REDIS_MAXMEMORY:-256mb}", "--maxmemory-policy", "allkeys-lru", "--protected-mode", "yes"]
+    volumes: [redis_data:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
   auth-service:
     <<: *auth-service
   auth-service-2:
+    <<: *auth-service
+  auth-service-3:
     <<: *auth-service
   routing-service:
     <<: *routing-service
   routing-service-2:
     <<: *routing-service
+  routing-service-3:
+    <<: *routing-service
   traffic-service:
     <<: *traffic-service
   traffic-service-2:
     <<: *traffic-service
+  traffic-service-3:
+    <<: *traffic-service
   user-service:
     <<: *user-service
   user-service-2:
+    <<: *user-service
+  user-service-3:
     <<: *user-service
   gateway:
     image: nginx:1.27-alpine
@@ -122,17 +176,25 @@ services:
         condition: service_healthy
       auth-service-2:
         condition: service_healthy
+      auth-service-3:
+        condition: service_healthy
       routing-service:
         condition: service_started
       routing-service-2:
+        condition: service_started
+      routing-service-3:
         condition: service_started
       traffic-service:
         condition: service_healthy
       traffic-service-2:
         condition: service_healthy
+      traffic-service-3:
+        condition: service_healthy
       user-service:
         condition: service_healthy
       user-service-2:
+        condition: service_healthy
+      user-service-3:
         condition: service_healthy
     ports: ["8080:80"]
     volumes:
@@ -140,3 +202,6 @@ services:
 volumes:
   postgres_data:
   mongodb_data:
+  mongodb_2_data:
+  mongodb_3_data:
+  redis_data:
